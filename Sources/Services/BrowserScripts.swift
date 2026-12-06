@@ -23,6 +23,67 @@ enum BrowserScripts {
             || host == "gds.google.com"
     }
 
+    /// Forces a real Desktop viewport width (e.g. 1280px) so responsive desktop web apps
+    /// like Cloudflare Dashboard, VS Code Web, GitHub, etc. render their full desktop layout
+    /// instead of a 390px mobile layout.
+    static func desktopViewportScript(width: Int) -> String {
+        return """
+        (function() {
+            window.__cdDesktopViewportWidth = \(width);
+            function applyDesktopViewport() {
+                var w = window.__cdDesktopViewportWidth;
+                if (!w) return;
+                var head = document.head || document.documentElement;
+                if (!head) return;
+                var meta = document.querySelector('meta[name="viewport"]');
+                if (!meta) {
+                    meta = document.createElement('meta');
+                    meta.name = 'viewport';
+                    head.appendChild(meta);
+                }
+                var desired = 'width=' + w + ', minimum-scale=0.2, maximum-scale=5.0, user-scalable=yes';
+                if (meta.getAttribute('content') !== desired) {
+                    meta.setAttribute('content', desired);
+                }
+            }
+
+            applyDesktopViewport();
+            if (!window.__cdViewportObserverInstalled) {
+                window.__cdViewportObserverInstalled = true;
+                document.addEventListener('DOMContentLoaded', applyDesktopViewport);
+                window.addEventListener('load', applyDesktopViewport);
+                if (typeof MutationObserver !== 'undefined' && document.documentElement) {
+                    var obs = new MutationObserver(function() {
+                        if (!window.__cdDesktopViewportWidth) return;
+                        var meta = document.querySelector('meta[name="viewport"]');
+                        var expected = 'width=' + window.__cdDesktopViewportWidth;
+                        if (!meta || !meta.getAttribute('content') || meta.getAttribute('content').indexOf(expected) === -1) {
+                            applyDesktopViewport();
+                        }
+                    });
+                    obs.observe(document.documentElement, {
+                        childList: true,
+                        subtree: true,
+                        attributes: true,
+                        attributeFilter: ['content']
+                    });
+                }
+            }
+        })();
+        """
+    }
+
+    /// Restores normal mobile viewport when Desktop mode is turned off.
+    static let mobileViewportScript = """
+    (function() {
+        window.__cdDesktopViewportWidth = 0;
+        var meta = document.querySelector('meta[name="viewport"]');
+        if (meta) {
+            meta.setAttribute('content', 'width=device-width, initial-scale=1.0');
+        }
+    })();
+    """
+
     /// Injected at document start: tracks the last focused editable element and its selection range
     /// so native iOS toolbar buttons (Ctrl+A / Ctrl+C / Ctrl+V / Ctrl+X / Ctrl+Z) work seamlessly
     /// even if tapping a SwiftUI button briefly blurs the WKWebView input.
@@ -90,21 +151,56 @@ enum BrowserScripts {
             var active = document.activeElement;
             if (isEditable(active)) return active;
             if (window.__cdLastEditable && document.contains(window.__cdLastEditable)) {
-                // Use last editable if interacted recently (within 60s)
                 if (Date.now() - window.__cdLastEditableTime < 60000) {
                     return window.__cdLastEditable;
                 }
             }
             return null;
         };
+
+        window.__cdIsMonacoTarget = function(el) {
+            if (!el) return false;
+            return (el.classList && el.classList.contains('inputarea'))
+                || (el.closest && !!el.closest('.monaco-editor'));
+        };
     })();
     """
 
-    /// Ctrl+A: Selects all inside active/focused input/contenteditable, OR selects the entire page body.
+    /// Ctrl+A: Selects all inside Monaco/VS Code Web, active input/contenteditable, OR entire page body.
     static let selectAllScript = """
     (function() {
-        var el = window.__cdGetTargetEditable ? window.__cdGetTargetEditable() : null;
+        var el = window.__cdGetTargetEditable ? window.__cdGetTargetEditable() : document.activeElement;
         var active = document.activeElement;
+
+        // 1. Monaco / VS Code Web Editor (e.g. Cloudflare Workers Quick Edit)
+        if ((window.monaco && window.monaco.editor && typeof window.monaco.editor.getEditors === 'function') || (el && window.__cdIsMonacoTarget && window.__cdIsMonacoTarget(el))) {
+            try {
+                if (window.monaco && window.monaco.editor && typeof window.monaco.editor.getEditors === 'function') {
+                    var editors = window.monaco.editor.getEditors();
+                    if (editors && editors.length > 0) {
+                        var ed = editors[0];
+                        ed.focus();
+                        var model = ed.getModel();
+                        if (model) {
+                            ed.setSelection(model.getFullModelRange());
+                            return JSON.stringify({ scope: 'editor', length: model.getValue().length });
+                        }
+                    }
+                }
+                var target = el || document.querySelector('.monaco-editor textarea.inputarea');
+                if (target) {
+                    target.focus();
+                    // On macOS Safari UA, VS Code Web binds Select All to Meta+A (Cmd+A)
+                    var ev = new KeyboardEvent('keydown', {
+                        key: 'a', code: 'KeyA', keyCode: 65, which: 65,
+                        metaKey: true, ctrlKey: false, bubbles: true, cancelable: true
+                    });
+                    target.dispatchEvent(ev);
+                    return JSON.stringify({ scope: 'editor', length: (target.value || '').length });
+                }
+            } catch (e) {}
+        }
+
         var useEditable = el && (active === el || (Date.now() - (window.__cdLastEditableTime || 0) < 15000));
 
         if (useEditable) {
@@ -147,10 +243,21 @@ enum BrowserScripts {
     })();
     """
 
-    /// Ctrl+C: Returns currently selected text (from input/textarea or page selection).
+    /// Ctrl+C: Returns currently selected text (from Monaco, input/textarea, or page selection).
     static let copySelectionScript = """
     (function() {
         try {
+            if (window.monaco && window.monaco.editor && typeof window.monaco.editor.getEditors === 'function') {
+                var editors = window.monaco.editor.getEditors();
+                if (editors && editors.length > 0) {
+                    var ed = editors[0];
+                    var model = ed.getModel();
+                    var selRange = ed.getSelection();
+                    if (model && selRange && !selRange.isEmpty()) {
+                        return model.getValueInRange(selRange);
+                    }
+                }
+            }
             var active = document.activeElement;
             if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA')) {
                 var start = active.selectionStart;
@@ -179,9 +286,22 @@ enum BrowserScripts {
     })();
     """
 
-    /// One-tap Copy All (Ctrl+A + Ctrl+C): copies full text of focused input/editor, or entire page innerText.
+    /// One-tap Copy All (Ctrl+A + Ctrl+C): copies full text of Monaco editor, focused input/editor, or entire page innerText.
     static let copyAllScript = """
     (function() {
+        // 1. Direct Monaco model read (lossless even for large files)
+        try {
+            if (window.monaco && window.monaco.editor && typeof window.monaco.editor.getModels === 'function') {
+                var models = window.monaco.editor.getModels();
+                if (models && models.length > 0) {
+                    var code = models[0].getValue();
+                    if (code && code.length > 0) {
+                        return JSON.stringify({ scope: 'editor', text: code });
+                    }
+                }
+            }
+        } catch (e) {}
+
         var el = window.__cdGetTargetEditable ? window.__cdGetTargetEditable() : null;
         var active = document.activeElement;
         var useEditable = el && (active === el || (Date.now() - (window.__cdLastEditableTime || 0) < 10000));
@@ -222,7 +342,7 @@ enum BrowserScripts {
     })();
     """
 
-    /// Ctrl+V: Pastes native clipboard text into active/last-focused input, textarea, or contenteditable.
+    /// Ctrl+V: Pastes native clipboard text into Monaco/VS Code Web, input, textarea, or contenteditable.
     static func pasteScript(text: String) -> String {
         let encoded: String
         if let data = try? JSONSerialization.data(withJSONObject: [text]),
@@ -242,11 +362,31 @@ enum BrowserScripts {
             var pasteText = (\(encoded))[0];
             var el = window.__cdGetTargetEditable ? window.__cdGetTargetEditable() : document.activeElement;
             if (!el || el === document.body || el === document.documentElement) {
+                var monacoInput = document.querySelector('.monaco-editor textarea.inputarea');
+                if (monacoInput) el = monacoInput;
+            }
+            if (!el || el === document.body || el === document.documentElement) {
                 return JSON.stringify({ ok: false, reason: 'no_target' });
             }
 
             try {
                 el.focus();
+
+                // Monaco / VS Code Web paste via ClipboardEvent first
+                if (window.__cdIsMonacoTarget && window.__cdIsMonacoTarget(el)) {
+                    try {
+                        var dt = new DataTransfer();
+                        dt.setData('text/plain', pasteText);
+                        var pasteEv = new ClipboardEvent('paste', {
+                            clipboardData: dt,
+                            bubbles: true,
+                            cancelable: true
+                        });
+                        el.dispatchEvent(pasteEv);
+                        return JSON.stringify({ ok: true, target: 'editor' });
+                    } catch (e) {}
+                }
+
                 var tag = el.tagName ? el.tagName.toUpperCase() : '';
 
                 if (tag === 'INPUT' || tag === 'TEXTAREA') {
@@ -256,7 +396,6 @@ enum BrowserScripts {
                         el.setSelectionRange(start, end);
                     }
 
-                    // Try execCommand first for native undo/React/Vue compatibility
                     var beforeVal = el.value || '';
                     var inserted = false;
                     try {
@@ -362,12 +501,22 @@ enum BrowserScripts {
     })();
     """
 
-    /// Ctrl+Z: Undo inside active/last editable element.
+    /// Ctrl+Z: Undo inside Monaco/VS Code Web or active/last editable element.
     static let undoScript = """
     (function() {
         var el = window.__cdGetTargetEditable ? window.__cdGetTargetEditable() : document.activeElement;
         if (el && el.focus) {
             try { el.focus(); } catch (e) {}
+        }
+        if (el && window.__cdIsMonacoTarget && window.__cdIsMonacoTarget(el)) {
+            try {
+                var ev = new KeyboardEvent('keydown', {
+                    key: 'z', code: 'KeyZ', keyCode: 90, which: 90,
+                    metaKey: true, ctrlKey: false, bubbles: true, cancelable: true
+                });
+                el.dispatchEvent(ev);
+                return 'ok';
+            } catch (e) {}
         }
         try {
             var ok = document.execCommand('undo', false, null);
