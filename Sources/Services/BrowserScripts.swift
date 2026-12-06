@@ -1,9 +1,27 @@
 import Foundation
 
 enum BrowserScripts {
+    /// Desktop Safari User-Agent (matches WKWebView's real WebKit 605.1.15 engine so Google Sign-In works cleanly in Desktop mode)
+    static let desktopSafariUserAgent =
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
+
     /// Desktop Chrome User-Agent (macOS Chrome 131)
     static let desktopChromeUserAgent =
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
+    /// Mobile Safari User-Agent (so Google Sign-In also works in Mobile mode)
+    static let mobileSafariUserAgent =
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
+
+    /// Domains where Google blocks spoofed Chrome UAs inside WKWebView
+    static func requiresNativeSafariUA(for url: URL?) -> Bool {
+        guard let host = url?.host?.lowercased() else { return false }
+        return host == "accounts.google.com"
+            || host.hasSuffix(".accounts.google.com")
+            || host == "accounts.youtube.com"
+            || host == "myaccount.google.com"
+            || host == "gds.google.com"
+    }
 
     /// Injected at document start: tracks the last focused editable element and its selection range
     /// so native iOS toolbar buttons (Ctrl+A / Ctrl+C / Ctrl+V / Ctrl+X / Ctrl+Z) work seamlessly

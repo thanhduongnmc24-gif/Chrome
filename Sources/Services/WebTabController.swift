@@ -36,6 +36,7 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
         config.allowsInlineMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = []
         config.preferences.javaScriptCanOpenWindowsAutomatically = true
+        config.applicationNameForUserAgent = "Version/18.0 Safari/605.1.15"
 
         let prefs = WKWebpagePreferences()
         prefs.preferredContentMode = isDesktopMode ? .desktop : .mobile
@@ -51,7 +52,7 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
 
         let wv = WKWebView(frame: .zero, configuration: config)
         wv.allowsBackForwardNavigationGestures = true
-        wv.customUserAgent = isDesktopMode ? BrowserScripts.desktopChromeUserAgent : nil
+        wv.customUserAgent = isDesktopMode ? BrowserScripts.desktopSafariUserAgent : BrowserScripts.mobileSafariUserAgent
         wv.scrollView.keyboardDismissMode = .interactive
         self.webView = wv
 
@@ -187,7 +188,7 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
 
     func toggleDesktopMode() {
         isDesktopMode.toggle()
-        webView.customUserAgent = isDesktopMode ? BrowserScripts.desktopChromeUserAgent : nil
+        webView.customUserAgent = isDesktopMode ? BrowserScripts.desktopSafariUserAgent : BrowserScripts.mobileSafariUserAgent
         webView.configuration.defaultWebpagePreferences.preferredContentMode = isDesktopMode ? .desktop : .mobile
         if !isNewTabPage {
             if let currentURL = webView.url {
@@ -317,6 +318,14 @@ extension BrowserTab: WKNavigationDelegate {
     ) {
         preferences.preferredContentMode = isDesktopMode ? .desktop : .mobile
         preferences.allowsContentJavaScript = true
+
+        // Ensure Google Sign-In always sees a genuine WebKit/Safari UA so it never triggers "browser may not be secure"
+        if BrowserScripts.requiresNativeSafariUA(for: navigationAction.request.url) {
+            let safeUA = isDesktopMode ? BrowserScripts.desktopSafariUserAgent : BrowserScripts.mobileSafariUserAgent
+            if webView.customUserAgent != safeUA {
+                webView.customUserAgent = safeUA
+            }
+        }
 
         // Open target="_blank" in a new tab
         if navigationAction.targetFrame == nil, let url = navigationAction.request.url {
