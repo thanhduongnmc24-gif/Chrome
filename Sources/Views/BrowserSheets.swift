@@ -42,6 +42,19 @@ struct ChromeMenuSheet: View {
                         Label("Trang web cho máy tính", systemImage: "desktopcomputer")
                     }
 
+                    if tab.isDesktopMode {
+                        Picker("Khổ màn hình máy tính", selection: Binding(
+                            get: { tab.desktopViewportWidth },
+                            set: { newWidth in
+                                tab.setDesktopViewportWidth(newWidth)
+                            }
+                        )) {
+                            Text("1024px (Laptop nhỏ)").tag(1024)
+                            Text("1280px (Chuẩn PC)").tag(1280)
+                            Text("1440px (Màn rộng)").tag(1440)
+                        }
+                    }
+
                     HStack {
                         Label("Thu phóng", systemImage: "textformat.size")
                         Spacer()

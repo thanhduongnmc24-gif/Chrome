@@ -8,11 +8,13 @@ struct BrowserRootView: View {
 
         ZStack(alignment: .bottom) {
             VStack(spacing: 0) {
-                // 1. Desktop Chrome Tab Strip
-                ChromeTabBar(viewModel: viewModel)
+                if !viewModel.isCompactTopBar {
+                    // 1. Desktop Chrome Tab Strip
+                    ChromeTabBar(viewModel: viewModel)
 
-                // 2. Chrome Address / Omnibox Bar
-                ChromeAddressBar(viewModel: viewModel, tab: currentTab)
+                    // 2. Chrome Address / Omnibox Bar
+                    ChromeAddressBar(viewModel: viewModel, tab: currentTab)
+                }
 
                 // 3. Optional Ctrl+F Find Bar
                 if viewModel.showFindBar {

@@ -11,6 +11,7 @@ final class BrowserViewModel: ObservableObject {
     @Published var isEditingAddress: Bool = false
 
     @Published var showShortcutBar: Bool = true
+    @Published var isCompactTopBar: Bool = false
     @Published var showFindBar: Bool = false
     @Published var findQuery: String = ""
 

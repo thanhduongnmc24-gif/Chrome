@@ -64,6 +64,25 @@ struct DesktopShortcutBar: View {
                         action: { viewModel.triggerUndo() }
                     )
 
+                    // Fullscreen / Hide Top Chrome Bars for more coding space
+                    Button(action: {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            viewModel.isCompactTopBar.toggle()
+                        }
+                    }) {
+                        VStack(spacing: 2) {
+                            Image(systemName: viewModel.isCompactTopBar ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                                .font(.system(size: 13, weight: .semibold))
+                            Text(viewModel.isCompactTopBar ? "Hiện thanh" : "Rộng màn")
+                                .font(.system(size: 9, weight: .medium))
+                        }
+                        .foregroundColor(viewModel.isCompactTopBar ? .white : Color(red: 0.24, green: 0.26, blue: 0.30))
+                        .frame(width: 54, height: 42)
+                        .background(viewModel.isCompactTopBar ? Color(red: 0.10, green: 0.45, blue: 0.91) : Color(red: 0.93, green: 0.94, blue: 0.96))
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+
                     // Clipboard History
                     Button(action: { viewModel.activeSheet = .clipboardHistory }) {
                         VStack(spacing: 2) {

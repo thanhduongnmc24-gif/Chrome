@@ -15,6 +15,7 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
     @Published var canGoForward: Bool = false
     @Published var isDesktopMode: Bool = true
     @Published var zoomLevel: Double = 1.0
+    @Published var desktopViewportWidth: Int = 1280
     @Published var isNewTabPage: Bool = true
     @Published var isSecure: Bool = false
 
@@ -49,6 +50,15 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
             forMainFrameOnly: false
         )
         config.userContentController.addUserScript(focusScript)
+
+        if isDesktopMode {
+            let viewportScript = WKUserScript(
+                source: BrowserScripts.desktopViewportScript(width: 1280),
+                injectionTime: .atDocumentEnd,
+                forMainFrameOnly: true
+            )
+            config.userContentController.addUserScript(viewportScript)
+        }
 
         let wv = WKWebView(frame: .zero, configuration: config)
         wv.allowsBackForwardNavigationGestures = true
@@ -188,14 +198,50 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
 
     func toggleDesktopMode() {
         isDesktopMode.toggle()
+        rebuildUserScripts()
         webView.customUserAgent = isDesktopMode ? BrowserScripts.desktopSafariUserAgent : BrowserScripts.mobileSafariUserAgent
         webView.configuration.defaultWebpagePreferences.preferredContentMode = isDesktopMode ? .desktop : .mobile
         if !isNewTabPage {
+            if isDesktopMode {
+                webView.evaluateJavaScript(BrowserScripts.desktopViewportScript(width: desktopViewportWidth), completionHandler: nil)
+            } else {
+                webView.evaluateJavaScript(BrowserScripts.mobileViewportScript, completionHandler: nil)
+            }
             if let currentURL = webView.url {
                 webView.load(URLRequest(url: currentURL))
             } else {
                 webView.reload()
             }
+        }
+    }
+
+    func setDesktopViewportWidth(_ width: Int) {
+        desktopViewportWidth = width
+        if isDesktopMode {
+            rebuildUserScripts()
+            webView.evaluateJavaScript(BrowserScripts.desktopViewportScript(width: width), completionHandler: nil)
+            if !isNewTabPage {
+                webView.reload()
+            }
+        }
+    }
+
+    private func rebuildUserScripts() {
+        let controller = webView.configuration.userContentController
+        controller.removeAllUserScripts()
+        let focusScript = WKUserScript(
+            source: BrowserScripts.focusTrackerScript,
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: false
+        )
+        controller.addUserScript(focusScript)
+        if isDesktopMode {
+            let viewportScript = WKUserScript(
+                source: BrowserScripts.desktopViewportScript(width: desktopViewportWidth),
+                injectionTime: .atDocumentEnd,
+                forMainFrameOnly: true
+            )
+            controller.addUserScript(viewportScript)
         }
     }
 
@@ -343,6 +389,9 @@ extension BrowserTab: WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        if isDesktopMode {
+            webView.evaluateJavaScript(BrowserScripts.desktopViewportScript(width: desktopViewportWidth), completionHandler: nil)
+        }
         if zoomLevel != 1.0 {
             webView.evaluateJavaScript(BrowserScripts.zoomScript(scale: zoomLevel), completionHandler: nil)
         }
