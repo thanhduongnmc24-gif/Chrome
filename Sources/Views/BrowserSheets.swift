@@ -55,6 +55,15 @@ struct ChromeMenuSheet: View {
                         }
                     }
 
+                    Toggle(isOn: Binding(
+                        get: { tab.lockAutoZoomOnFocus },
+                        set: { newVal in
+                            tab.setLockAutoZoom(newVal)
+                        }
+                    )) {
+                        Label("Khóa tự phóng to khi bấm chữ", systemImage: "lock.rectangle")
+                    }
+
                     HStack {
                         Label("Thu phóng", systemImage: "textformat.size")
                         Spacer()

@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 import WebKit
 import Combine
 
@@ -16,6 +17,7 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
     @Published var isDesktopMode: Bool = true
     @Published var zoomLevel: Double = 1.0
     @Published var desktopViewportWidth: Int = 1280
+    @Published var lockAutoZoomOnFocus: Bool = true
     @Published var isNewTabPage: Bool = true
     @Published var isSecure: Bool = false
 
@@ -24,6 +26,8 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
     var onJSAlert: ((JSAlertRequest) -> Void)?
 
     private var kvoObservations: [NSKeyValueObservation] = []
+    private var notificationObservers: [NSObjectProtocol] = []
+    private var savedScrollZoomScale: CGFloat = 1.0
 
     init(url: URL? = nil, isIncognito: Bool = false, isDesktopMode: Bool = true) {
         self.isIncognito = isIncognito
@@ -53,7 +57,7 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
 
         if isDesktopMode {
             let viewportScript = WKUserScript(
-                source: BrowserScripts.desktopViewportScript(width: 1280),
+                source: BrowserScripts.desktopViewportScript(width: 1280, lockAutoZoom: true),
                 injectionTime: .atDocumentEnd,
                 forMainFrameOnly: true
             )
@@ -79,6 +83,10 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
 
     deinit {
         kvoObservations.removeAll()
+        for obs in notificationObservers {
+            NotificationCenter.default.removeObserver(obs)
+        }
+        notificationObservers.removeAll()
     }
 
     private func setupObservers() {
@@ -137,6 +145,43 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
                     self?.canGoForward = wv.canGoForward
                 }
             }
+        )
+
+        // Track user's intentional pinch zoom scale
+        kvoObservations.append(
+            webView.scrollView.observe(\.zoomScale, options: [.new]) { [weak self] scrollView, _ in
+                guard let self = self else { return }
+                let pinchState = scrollView.pinchGestureRecognizer?.state
+                if pinchState == .began || pinchState == .changed {
+                    self.savedScrollZoomScale = scrollView.zoomScale
+                }
+            }
+        )
+
+        // Prevent iOS WKWebView from auto-zooming when tapping text / opening keyboard
+        let kbHandler: (Notification) -> Void = { [weak self] _ in
+            guard let self = self, self.lockAutoZoomOnFocus else { return }
+            let target = self.savedScrollZoomScale > 0 ? self.savedScrollZoomScale : self.webView.scrollView.minimumZoomScale
+            let restoreZoom = { [weak self] in
+                guard let self = self, self.lockAutoZoomOnFocus else { return }
+                let pinchState = self.webView.scrollView.pinchGestureRecognizer?.state
+                if pinchState == .began || pinchState == .changed { return }
+                let minScale = self.webView.scrollView.minimumZoomScale
+                let clampedTarget = max(minScale, target)
+                if abs(self.webView.scrollView.zoomScale - clampedTarget) > 0.01 {
+                    self.webView.scrollView.setZoomScale(clampedTarget, animated: false)
+                }
+            }
+            DispatchQueue.main.async(execute: restoreZoom)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.06, execute: restoreZoom)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.18, execute: restoreZoom)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: restoreZoom)
+        }
+        notificationObservers.append(
+            NotificationCenter.default.addObserver(forName: UIResponder.keyboardWillShowNotification, object: nil, queue: .main, using: kbHandler)
+        )
+        notificationObservers.append(
+            NotificationCenter.default.addObserver(forName: UIResponder.keyboardDidShowNotification, object: nil, queue: .main, using: kbHandler)
         )
     }
 
@@ -203,7 +248,7 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
         webView.configuration.defaultWebpagePreferences.preferredContentMode = isDesktopMode ? .desktop : .mobile
         if !isNewTabPage {
             if isDesktopMode {
-                webView.evaluateJavaScript(BrowserScripts.desktopViewportScript(width: desktopViewportWidth), completionHandler: nil)
+                webView.evaluateJavaScript(BrowserScripts.desktopViewportScript(width: desktopViewportWidth, lockAutoZoom: lockAutoZoomOnFocus), completionHandler: nil)
             } else {
                 webView.evaluateJavaScript(BrowserScripts.mobileViewportScript, completionHandler: nil)
             }
@@ -219,7 +264,7 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
         desktopViewportWidth = width
         if isDesktopMode {
             rebuildUserScripts()
-            webView.evaluateJavaScript(BrowserScripts.desktopViewportScript(width: width), completionHandler: nil)
+            webView.evaluateJavaScript(BrowserScripts.desktopViewportScript(width: width, lockAutoZoom: lockAutoZoomOnFocus), completionHandler: nil)
             if !isNewTabPage {
                 webView.reload()
             }
@@ -237,7 +282,7 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
         controller.addUserScript(focusScript)
         if isDesktopMode {
             let viewportScript = WKUserScript(
-                source: BrowserScripts.desktopViewportScript(width: desktopViewportWidth),
+                source: BrowserScripts.desktopViewportScript(width: desktopViewportWidth, lockAutoZoom: lockAutoZoomOnFocus),
                 injectionTime: .atDocumentEnd,
                 forMainFrameOnly: true
             )
@@ -246,9 +291,21 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
     }
 
     func setZoom(_ scale: Double) {
-        let clamped = max(0.5, min(2.0, scale))
+        let clamped = max(0.3, min(2.0, scale))
         zoomLevel = clamped
         webView.evaluateJavaScript(BrowserScripts.zoomScript(scale: clamped), completionHandler: nil)
+    }
+
+    func setLockAutoZoom(_ locked: Bool) {
+        lockAutoZoomOnFocus = locked
+        rebuildUserScripts()
+        if isDesktopMode {
+            webView.evaluateJavaScript(
+                BrowserScripts.desktopViewportScript(width: desktopViewportWidth, lockAutoZoom: locked),
+                completionHandler: nil
+            )
+        }
+        savedScrollZoomScale = webView.scrollView.zoomScale
     }
 
     // MARK: - Desktop Keyboard Actions (Ctrl+A / Ctrl+C / Ctrl+V / Ctrl+X / Ctrl+Z / Copy All)
@@ -390,7 +447,11 @@ extension BrowserTab: WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         if isDesktopMode {
-            webView.evaluateJavaScript(BrowserScripts.desktopViewportScript(width: desktopViewportWidth), completionHandler: nil)
+            webView.evaluateJavaScript(BrowserScripts.desktopViewportScript(width: desktopViewportWidth, lockAutoZoom: lockAutoZoomOnFocus), completionHandler: nil)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+            guard let self = self else { return }
+            self.savedScrollZoomScale = self.webView.scrollView.zoomScale
         }
         if zoomLevel != 1.0 {
             webView.evaluateJavaScript(BrowserScripts.zoomScript(scale: zoomLevel), completionHandler: nil)

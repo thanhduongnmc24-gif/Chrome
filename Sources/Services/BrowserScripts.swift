@@ -26,10 +26,33 @@ enum BrowserScripts {
     /// Forces a real Desktop viewport width (e.g. 1280px) so responsive desktop web apps
     /// like Cloudflare Dashboard, VS Code Web, GitHub, etc. render their full desktop layout
     /// instead of a 390px mobile layout.
-    static func desktopViewportScript(width: Int) -> String {
+    static func desktopViewportScript(width: Int, lockAutoZoom: Bool = true) -> String {
+        let lockFlag = lockAutoZoom ? "true" : "false"
         return """
         (function() {
             window.__cdDesktopViewportWidth = \(width);
+            window.__cdLockAutoZoom = \(lockFlag);
+
+            function applyAntiAutoZoomCSS() {
+                var head = document.head || document.documentElement;
+                if (!head) return;
+                var style = document.getElementById('cd-anti-autozoom-style');
+                if (!style) {
+                    style = document.createElement('style');
+                    style.id = 'cd-anti-autozoom-style';
+                    head.appendChild(style);
+                }
+                if (window.__cdLockAutoZoom) {
+                    var z = parseFloat(document.documentElement.style.zoom || '1') || 1;
+                    var safePx = Math.ceil(16 / Math.max(0.25, z));
+                    style.textContent =
+                        'html, body { -webkit-text-size-adjust: 100% !important; touch-action: manipulation; }' +
+                        '.monaco-editor textarea.inputarea { font-size: ' + safePx + 'px !important; }';
+                } else {
+                    style.textContent = '';
+                }
+            }
+
             function applyDesktopViewport() {
                 var w = window.__cdDesktopViewportWidth;
                 if (!w) return;
@@ -41,10 +64,15 @@ enum BrowserScripts {
                     meta.name = 'viewport';
                     head.appendChild(meta);
                 }
-                var desired = 'width=' + w + ', minimum-scale=0.2, maximum-scale=5.0, user-scalable=yes';
+                var screenW = Math.min(window.screen.width || 390, window.screen.height || 844);
+                var fitScale = Math.max(0.2, Math.min(1.0, screenW / w)).toFixed(4);
+                var desired = window.__cdLockAutoZoom
+                    ? ('width=' + w + ', initial-scale=' + fitScale + ', minimum-scale=' + fitScale + ', maximum-scale=' + fitScale + ', user-scalable=no')
+                    : ('width=' + w + ', minimum-scale=0.2, maximum-scale=5.0, user-scalable=yes');
                 if (meta.getAttribute('content') !== desired) {
                     meta.setAttribute('content', desired);
                 }
+                applyAntiAutoZoomCSS();
             }
 
             applyDesktopViewport();
@@ -529,8 +557,19 @@ enum BrowserScripts {
 
     /// Apply zoom scale on iOS WKWebView via CSS zoom.
     static func zoomScript(scale: Double) -> String {
-        let clamped = max(0.5, min(2.0, scale))
-        return "document.documentElement.style.zoom = '\(clamped)';"
+        let clamped = max(0.3, min(2.0, scale))
+        return """
+        (function() {
+            document.documentElement.style.zoom = '\(clamped)';
+            var style = document.getElementById('cd-anti-autozoom-style');
+            if (style && window.__cdLockAutoZoom) {
+                var safePx = Math.ceil(16 / Math.max(0.25, \(clamped)));
+                style.textContent =
+                    'html, body { -webkit-text-size-adjust: 100% !important; touch-action: manipulation; }' +
+                    '.monaco-editor textarea.inputarea { font-size: ' + safePx + 'px !important; }';
+            }
+        })();
+        """
     }
 
     /// Find text in page (Ctrl+F).
